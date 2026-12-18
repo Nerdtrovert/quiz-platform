@@ -1,201 +1,176 @@
-# 🧩 Quiz Platform
+# Qurio
 
-A full-stack web application for conducting online quizzes and exams. Built with React, Node.js/Express, Socket.io, and PostgreSQL.
+**A real-time quiz platform for practice, classrooms, and live events.**
 
----
+Qurio lets learners take self-paced quiz packs or join a host-led live quiz using
+a short room code. Hosts can build quizzes from a reusable question bank, run
+live sessions, and view results and leaderboards.
 
-## 📁 Project Structure
+## What you can do
 
-quiz-platform/
-├── backend/
-│ ├── config/
-│ │ └── db.js # PostgreSQL connection pool
-│ ├── controllers/
-│ │ ├── authController.js # Login, register, profile
-│ │ ├── quizController.js # CRUD for quizzes
-│ │ ├── questionController.js # CRUD for questions
-│ │ └── attemptController.js # Track responses, scores
-│ ├── middleware/
-│ │ └── auth.js # JWT verify, role guards
-│ ├── models/ # (extend here for ORM later)
-│ ├── routes/
-│ │ ├── auth.js
-│ │ ├── quizzes.js
-│ │ ├── questions.js
-│ │ └── attempts.js
-│ ├── utils/
-│ │ └── socket.js # Real-time quiz sessions
-│ ├── schema.sql # DB schema (run once)
-│ ├── server.js # Express entry point
-│ ├── .env.example # Env variable template
-│ └── package.json
-│
-├── frontend/
-│ ├── public/
-│ │ └── index.html
-│ └── src/
-│ ├── components/
-│ │ ├── Navbar.jsx
-│ │ ├── ProtectedRoute.jsx
-│ │ └── QuizCard.jsx
-│ ├── context/
-│ │ └── AuthContext.jsx # Global auth state
-│ ├── pages/
-│ │ ├── Login.jsx
-│ │ ├── Register.jsx
-│ │ ├── Dashboard.jsx
-│ │ ├── QuizPlay.jsx # Live quiz session
-│ │ └── Results.jsx # Show scores
-│ ├── utils/
-│ │ └── api.js # Axios API calls
-│ ├── App.jsx # Routes + providers
-│ └── main.jsx
-│
-├── database/
-│ └── schema.sql # PostgreSQL schema
-│ └── seed.sql  
-│
-├── package.json # Root scripts (concurrently)
-└── README.md
+- **Practice:** Browse static quiz packs, including placement-prep questions.
+- **Play live:** Join a room with a six-character code and compete on a
+  real-time leaderboard.
+- **Host:** Manage questions, create quizzes, and run live rooms from the admin
+  dashboard.
+- **Manage the platform:** Use the master admin dashboard to manage static
+  quizzes and review platform activity.
 
-## ⚡ Quick Start
+## Tech stack
 
-### Prerequisites
+| Area | Technology |
+| --- | --- |
+| Frontend | React, Vite |
+| Backend | Node.js, Express, Socket.IO |
+| Database | PostgreSQL |
+| Authentication | JWT, bcrypt |
 
-- Node.js (v16+)
-- PostgreSQL 14+
-- npm
+## Run locally
 
-### 1. Clone & Install
+### Requirements
+
+- Node.js 18 or newer
+- PostgreSQL 14 or newer
+- `psql` command-line client
+
+### 1. Install dependencies
 
 ```bash
-git clone <your-repo>
+git clone <repository-url>
 cd quiz-platform
-cd backend && npm install
-cd ../frontend && npm install
-cd ..
+npm --prefix backend install
+npm --prefix frontend install
 ```
 
-### 2. Configure Environment
+### 2. Configure the backend
+
+Create the local environment file:
 
 ```bash
-cd backend
-cp .env.example .env
+cp backend/.env.example backend/.env
 ```
 
-Set `DATABASE_URL`, `JWT_SECRET`, `MASTER_ADMIN_EMAIL`, and
-`MASTER_ADMIN_PASSWORD` in `backend/.env`. The master login reads its email and
-password from the backend environment; it is not a database row.
+Set these values in `backend/.env`:
 
-### 3. Set Up PostgreSQL Database
+| Variable | Required for | Description |
+| --- | --- | --- |
+| `DATABASE_URL` | Backend and database setup | PostgreSQL connection URL |
+| `JWT_SECRET` | Backend | A long, random secret for signing auth tokens |
+| `MASTER_ADMIN_EMAIL` | Master login | Email for the runtime-only master account |
+| `MASTER_ADMIN_PASSWORD` | Master login | Password for the runtime-only master account |
+
+The master admin credentials are read from the backend environment; they are
+not stored in PostgreSQL. Regular admin accounts are stored in the database.
+
+### 3. Create and seed the database
+
+Export the database URL from the local environment file for the `psql` commands:
 
 ```bash
-cd ..
-psql "$DATABASE_URL" -f database/schema.sql
+set -a
+source backend/.env
+set +a
 ```
 
-On a fresh PostgreSQL database, load the preset questions/quizzes and the
-selected Aiven admins and quiz content with:
+Run these commands from the repository root against a **fresh PostgreSQL
+database**:
 
 ```bash
-psql "$DATABASE_URL" -f database/master-seed.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f database/schema.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f database/master-seed.sql
 ```
 
-This resets application tables and excludes participants, responses, rooms,
-scores, and attempts. Run it only on a fresh database.
+`master-seed.sql` runs both `seed.sql` (the preset quiz packs) and `seed2.sql`
+(the selected admin and quiz content from the backup). Participant, response,
+room, score, and attempt history is not included. **The seed resets application
+tables; do not run it on a database with data you want to keep.**
 
-### 4. Run Development Servers
+### 4. Start the app
 
-In separate terminals:
+Run the backend and frontend in separate terminals:
 
 ```bash
-# Backend
 cd backend
 npm run dev
 ```
+
 ```bash
-# Frontend
 cd frontend
 npm run dev
 ```
 
-Backend → http://localhost:5000
+Open [http://localhost:5174](http://localhost:5174). The Vite development
+server proxies API and Socket.IO requests to the backend at
+`http://localhost:5000`.
 
-Frontend → http://localhost:5174
+## How to use Qurio
 
-🚀 Production / Hosting
-Backend
+### Take a practice quiz
 
-Set PORT, JWT_SECRET, `DATABASE_URL`, `MASTER_ADMIN_EMAIL`, and
-`MASTER_ADMIN_PASSWORD` for production. The master login credentials are
-runtime environment variables, not values in the seed SQL. For Aiven, use its
-PostgreSQL connection URL and configure `DB_SSL_CA` with the downloaded CA
-certificate when certificate verification is enabled.
+Choose a quiz pack from the home page and complete the timed questions. Results
+and quiz rankings are shown after an attempt.
 
-Optional: CORS_ORIGIN for frontend origin.
+### Host a live quiz
 
-Run with npm start. Health check: GET /health.
+1. Register or sign in at `/admin/login`.
+2. Add questions to your question bank and create a quiz.
+3. Open **Start Live Room**, choose a quiz, and start the room.
+4. Share the displayed room code. Players enter it on the home page and join
+   with their names.
+5. Start the quiz and follow the live scores and final leaderboard.
 
-Frontend
+The master admin signs in using `MASTER_ADMIN_EMAIL` and
+`MASTER_ADMIN_PASSWORD`, then opens `/admin/master`.
 
-Set VITE_API_URL to backend API base URL including /api.
+## Deploy
 
-Build: npm run build. Serve dist/ with static host or backend.
+### Backend
 
-Configure SPA fallback (Netlify/Vercel handle automatically).
+For Render, set the backend root directory to `backend`, use `npm install` as
+the build command and `npm start` as the start command. Configure:
 
-Database
+- `DATABASE_URL`
+- `JWT_SECRET`
+- `MASTER_ADMIN_EMAIL`
+- `MASTER_ADMIN_PASSWORD`
 
-Use `database/schema.sql` to create the schema on PostgreSQL.
+Also set `CORS_ORIGIN` to the frontend's origin. `ROOM_MAX_PARTICIPANTS` is
+optional and defaults to `60`.
+
+Render provides `PORT` for the HTTP server; it is not the PostgreSQL port. The
+database host and port are part of `DATABASE_URL`.
+
+For Aiven, add the CA PEM as a Render Secret File and set `DB_SSL_CA` to its
+mounted file path (commonly `/etc/secrets/aiven-ca.pem`). The backend uses this
+file to verify the database certificate. Set `DB_SSL_CA` to a path, not to the
+PEM contents.
+
+The backend health check is `GET /health`.
+
+Live rooms are designed for one backend instance and up to 60 participants;
+this is not a horizontally scaled or zero-downtime setup.
+
+### Frontend
+
+Build with `npm run build` and publish the `frontend/dist` directory. When the
+frontend and backend use different origins, set `VITE_API_URL` at build time to
+the backend API URL, including `/api` (for example,
+`https://your-backend.example.com/api`).
+
+## Useful commands
+
+| Command | Purpose |
+| --- | --- |
+| `cd backend && npm run dev` | Run the API and Socket.IO server locally |
+| `cd backend && npm test` | Run backend tests |
+| `cd backend && npm run check` | Check required backend config and database connectivity |
+| `cd frontend && npm run dev` | Run the Vite frontend locally |
+| `cd frontend && npm run build` | Build the frontend for deployment |
+
+## Project layout
+
+```text
+backend/       Express API, authentication, quiz logic, Socket.IO
+frontend/      React application and admin/player pages
+database/      PostgreSQL schema and seed files
 ```
-
-### Fresh PostgreSQL setup
-
-Set the required backend variables `DATABASE_URL` and `JWT_SECRET`. To use the
-master login, also set `MASTER_ADMIN_EMAIL` and `MASTER_ADMIN_PASSWORD` in the
-backend environment; these credentials are not stored in PostgreSQL. For Aiven,
-use its PostgreSQL connection URL; `DB_SSL_CA` is optional when certificate
-verification is configured. `PORT`, `ROOM_MAX_PARTICIPANTS`, and `CORS_ORIGIN`
-are optional.
-
-On a new PostgreSQL database, run:
-
-```bash
-psql "$DATABASE_URL" -f database/schema.sql
-psql "$DATABASE_URL" -f database/master-seed.sql
-```
-
-The master seed loads the preset quizzes and the selected admin/quiz content
-from the backup. It resets app tables and intentionally omits participants,
-responses, rooms, scores, and attempts, so run it only on a fresh database.
-
-## One-off live event checklist
-
-This application supports a single live room of 55–60 players on a
-single backend instance. The live room is designed to recover from a brief
-process restart, but it is not zero-downtime or multi-instance infrastructure.
-Set `ROOM_MAX_PARTICIPANTS` on Render to a value from `55` through `60` (the
-default is `60`); invalid values fall back to `60`.
-
-1. **Use PostgreSQL storage.** The backend uses `pg` and the PostgreSQL schema
-   in `database/schema.sql`. Configure Render's `DATABASE_URL` with the Aiven
-   PostgreSQL connection URL.
-2. **Before the event**, run `npm run check` from `backend` against the
-   production database, then verify `GET /health` from the deployed URL.
-3. **Warm the Render service** by opening `/health` and the frontend shortly
-   before participants join. Keep the host dashboard and the deployed health
-   endpoint open during the event.
-4. **Rehearse with 55–60 clients**: join the same room, start the quiz, submit
-   answers, disconnect several clients, reconnect them, and confirm the final
-   leaderboard and response counts in the database.
-5. **Export or snapshot the database** before creating the event room. Do not
-   rely on Render's local filesystem for event data.
-6. **If the service restarts**, wait for `/health` to return `200`, reload the
-   host page, and have participants reload the room page. The room and answer
-   records are restored from PostgreSQL; an answer submitted during the outage may
-   need to be submitted again.
-
-Free Render services may sleep, restart, or exhaust monthly usage, and free
-database services have no production availability guarantee. Check provider
-usage and service logs immediately before the event; do not schedule the event
-if the database is near its storage or connection limit.
