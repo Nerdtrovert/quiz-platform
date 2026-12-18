@@ -1,28 +1,7 @@
-USE quiz_platform;
-
-SET FOREIGN_KEY_CHECKS = 0;
-DELETE FROM Scores        WHERE score_id > 0;
-DELETE FROM Responses     WHERE response_id > 0;
-DELETE FROM Participants  WHERE participant_id > 0;
-DELETE FROM Rooms         WHERE room_id > 0;
-DELETE FROM StaticAttempts WHERE attempt_id > 0;
-DELETE FROM QuizQuestions WHERE id > 0;
-DELETE FROM Quizzes       WHERE quiz_id > 0;
-DELETE FROM Options       WHERE option_id > 0;
-DELETE FROM QuestionBank  WHERE question_id > 0;
-DELETE FROM Admins        WHERE admin_id > 0;
-
-ALTER TABLE Admins         AUTO_INCREMENT = 1;
-ALTER TABLE QuestionBank   AUTO_INCREMENT = 1;
-ALTER TABLE Options        AUTO_INCREMENT = 1;
-ALTER TABLE Quizzes        AUTO_INCREMENT = 1;
-ALTER TABLE QuizQuestions  AUTO_INCREMENT = 1;
-ALTER TABLE StaticAttempts AUTO_INCREMENT = 1;
-ALTER TABLE Rooms          AUTO_INCREMENT = 1;
-ALTER TABLE Participants   AUTO_INCREMENT = 1;
-ALTER TABLE Responses      AUTO_INCREMENT = 1;
-ALTER TABLE Scores         AUTO_INCREMENT = 1;
-SET FOREIGN_KEY_CHECKS = 1;
+-- WARNING: This resets all application data. Use only for a fresh/demo database.
+TRUNCATE TABLE Scores, Responses, Participants, Rooms, StaticAttempts,
+  QuizQuestions, Quizzes, Options, QuestionBank, Admins
+RESTART IDENTITY CASCADE;
 
 -- ------------------------------------------------------------
 -- SYSTEM ADMIN (admin_id=1, owns all seed questions)
@@ -1123,3 +1102,14 @@ INSERT INTO QuizQuestions (quiz_id, question_id, order_index) VALUES
 (14,351,1),(14,352,2),(14,353,3),(14,354,4),(14,355,5),(14,356,6),(14,357,7),(14,358,8),(14,359,9),(14,360,10),
 (14,361,11),(14,362,12),(14,363,13),(14,364,14),(14,365,15),(14,366,16),(14,367,17),(14,368,18),(14,369,19),(14,370,20),
 (14,371,21),(14,372,22),(14,373,23),(14,374,24),(14,375,25),(14,376,26),(14,377,27),(14,378,28),(14,379,29),(14,380,30);
+
+SELECT setval(pg_get_serial_sequence('admins', 'admin_id'), GREATEST(COALESCE(MAX(admin_id), 1), 1), COUNT(*) > 0) FROM Admins;
+SELECT setval(pg_get_serial_sequence('questionbank', 'question_id'), GREATEST(COALESCE(MAX(question_id), 1), 1), COUNT(*) > 0) FROM QuestionBank;
+SELECT setval(pg_get_serial_sequence('options', 'option_id'), GREATEST(COALESCE(MAX(option_id), 1), 1), COUNT(*) > 0) FROM Options;
+SELECT setval(pg_get_serial_sequence('quizzes', 'quiz_id'), GREATEST(COALESCE(MAX(quiz_id), 1), 1), COUNT(*) > 0) FROM Quizzes;
+SELECT setval(pg_get_serial_sequence('quizquestions', 'id'), GREATEST(COALESCE(MAX(id), 1), 1), COUNT(*) > 0) FROM QuizQuestions;
+SELECT setval(pg_get_serial_sequence('staticattempts', 'attempt_id'), GREATEST(COALESCE(MAX(attempt_id), 1), 1), COUNT(*) > 0) FROM StaticAttempts;
+SELECT setval(pg_get_serial_sequence('rooms', 'room_id'), GREATEST(COALESCE(MAX(room_id), 1), 1), COUNT(*) > 0) FROM Rooms;
+SELECT setval(pg_get_serial_sequence('participants', 'participant_id'), GREATEST(COALESCE(MAX(participant_id), 1), 1), COUNT(*) > 0) FROM Participants;
+SELECT setval(pg_get_serial_sequence('responses', 'response_id'), GREATEST(COALESCE(MAX(response_id), 1), 1), COUNT(*) > 0) FROM Responses;
+SELECT setval(pg_get_serial_sequence('scores', 'score_id'), GREATEST(COALESCE(MAX(score_id), 1), 1), COUNT(*) > 0) FROM Scores;

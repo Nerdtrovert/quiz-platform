@@ -71,13 +71,16 @@ exports.getQuizById = async (req, res) => {
 
     const [questionRows] = await pool.query(
       `SELECT qb.*, qq.order_index,
-        JSON_ARRAYAGG(
-          JSON_OBJECT(
+        COALESCE(
+          JSON_AGG(
+            JSON_BUILD_OBJECT(
             'option_id', o.option_id,
             'option_number', o.option_number,
             'option_text', o.option_text,
             'is_correct', o.is_correct
           )
+          ) FILTER (WHERE o.option_id IS NOT NULL),
+          '[]'::json
         ) AS options
        FROM QuizQuestions qq
        JOIN QuestionBank qb ON qq.question_id = qb.question_id
@@ -117,7 +120,7 @@ exports.createQuiz = async (req, res) => {
 
     const [result] = await conn.query(
       `INSERT INTO Quizzes (admin_id, title, genre, difficulty, num_questions, time_per_question, is_static)
-       VALUES (?, ?, ?, ?, ?, ?, 0)`,
+       VALUES (?, ?, ?, ?, ?, ?, 0) RETURNING quiz_id`,
       [
         admin_id,
         title,

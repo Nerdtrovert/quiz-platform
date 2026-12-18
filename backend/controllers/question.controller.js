@@ -9,13 +9,16 @@ exports.getQuestions = async (req, res) => {
   try {
     let query = `
       SELECT q.*,
-        JSON_ARRAYAGG(
-          JSON_OBJECT(
+        COALESCE(
+          JSON_AGG(
+            JSON_BUILD_OBJECT(
             'option_id', o.option_id,
             'option_number', o.option_number,
             'option_text', o.option_text,
             'is_correct', o.is_correct
           )
+          ) FILTER (WHERE o.option_id IS NOT NULL),
+          '[]'::json
         ) AS options
       FROM QuestionBank q
       LEFT JOIN Options o ON q.question_id = o.question_id
@@ -77,7 +80,7 @@ exports.addQuestion = async (req, res) => {
 
     const [result] = await conn.query(
       `INSERT INTO QuestionBank (admin_id, question_text, genre, difficulty, base_points)
-       VALUES (?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?) RETURNING question_id`,
       [admin_id, question_text, genre, difficulty, base_points || 500],
     );
     const question_id = result.insertId;

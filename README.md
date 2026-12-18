@@ -1,6 +1,6 @@
 # 🧩 Quiz Platform
 
-A full-stack web application for conducting online quizzes and exams. Built with React, Node.js/Express, Socket.io, and MySQL.
+A full-stack web application for conducting online quizzes and exams. Built with React, Node.js/Express, Socket.io, and PostgreSQL.
 
 ---
 
@@ -9,7 +9,7 @@ A full-stack web application for conducting online quizzes and exams. Built with
 quiz-platform/
 ├── backend/
 │ ├── config/
-│ │ └── db.js # MySQL connection pool
+│ │ └── db.js # PostgreSQL connection pool
 │ ├── controllers/
 │ │ ├── authController.js # Login, register, profile
 │ │ ├── quizController.js # CRUD for quizzes
@@ -52,7 +52,7 @@ quiz-platform/
 │ └── main.jsx
 │
 ├── database/
-│ └── schema.sql # MySQL schema
+│ └── schema.sql # PostgreSQL schema
 │ └── seed.sql  
 │
 ├── package.json # Root scripts (concurrently)
@@ -63,7 +63,7 @@ quiz-platform/
 ### Prerequisites
 
 - Node.js (v16+)
-- MySQL (v8+)
+- PostgreSQL 14+
 - npm
 
 ### 1. Clone & Install
@@ -71,27 +71,54 @@ quiz-platform/
 ```bash
 git clone <your-repo>
 cd quiz-platform
-
-### Install all dependencies
 cd backend && npm install
 cd ../frontend && npm install
+cd ..
+```
 
-2. Set Up MySQL Database
+### 2. Configure Environment
 
-mysql -u root -p
-source database/schema.sql
-3. Configure Environment
-
+```bash
 cd backend
 cp .env.example .env
+```
 
+Set `DATABASE_URL`, `JWT_SECRET`, `MASTER_ADMIN_EMAIL`, and
+`MASTER_ADMIN_PASSWORD` in `backend/.env`. The master login reads its email and
+password from the backend environment; it is not a database row.
 
-4. Run Development Servers
+### 3. Set Up PostgreSQL Database
+
+```bash
+cd ..
+psql "$DATABASE_URL" -f database/schema.sql
+```
+
+On a fresh PostgreSQL database, load the preset questions/quizzes and the
+selected Aiven admins and quiz content with:
+
+```bash
+psql "$DATABASE_URL" -f database/master-seed.sql
+```
+
+This resets application tables and excludes participants, responses, rooms,
+scores, and attempts. Run it only on a fresh database.
+
+### 4. Run Development Servers
+
+In separate terminals:
+
+```bash
 # Backend
+cd backend
 npm run dev
-
+```
+```bash
 # Frontend
+cd frontend
 npm run dev
+```
+
 Backend → http://localhost:5000
 
 Frontend → http://localhost:5174
@@ -99,7 +126,11 @@ Frontend → http://localhost:5174
 🚀 Production / Hosting
 Backend
 
-Set PORT, JWT_SECRET, and DB_* for production.
+Set PORT, JWT_SECRET, `DATABASE_URL`, `MASTER_ADMIN_EMAIL`, and
+`MASTER_ADMIN_PASSWORD` for production. The master login credentials are
+runtime environment variables, not values in the seed SQL. For Aiven, use its
+PostgreSQL connection URL and configure `DB_SSL_CA` with the downloaded CA
+certificate when certificate verification is enabled.
 
 Optional: CORS_ORIGIN for frontend origin.
 
@@ -115,8 +146,28 @@ Configure SPA fallback (Netlify/Vercel handle automatically).
 
 Database
 
-Use database/schema.sql to create schema on production MySQL.
+Use `database/schema.sql` to create the schema on PostgreSQL.
 ```
+
+### Fresh PostgreSQL setup
+
+Set the required backend variables `DATABASE_URL` and `JWT_SECRET`. To use the
+master login, also set `MASTER_ADMIN_EMAIL` and `MASTER_ADMIN_PASSWORD` in the
+backend environment; these credentials are not stored in PostgreSQL. For Aiven,
+use its PostgreSQL connection URL; `DB_SSL_CA` is optional when certificate
+verification is configured. `PORT`, `ROOM_MAX_PARTICIPANTS`, and `CORS_ORIGIN`
+are optional.
+
+On a new PostgreSQL database, run:
+
+```bash
+psql "$DATABASE_URL" -f database/schema.sql
+psql "$DATABASE_URL" -f database/master-seed.sql
+```
+
+The master seed loads the preset quizzes and the selected admin/quiz content
+from the backup. It resets app tables and intentionally omits participants,
+responses, rooms, scores, and attempts, so run it only on a fresh database.
 
 ## One-off live event checklist
 
@@ -126,9 +177,9 @@ process restart, but it is not zero-downtime or multi-instance infrastructure.
 Set `ROOM_MAX_PARTICIPANTS` on Render to a value from `55` through `60` (the
 default is `60`); invalid values fall back to `60`.
 
-1. **Use MySQL-compatible storage.** The backend uses `mysql2`, MySQL-specific
-   SQL, and `database/schema.sql`. A PostgreSQL service (including Aiven
-   PostgreSQL free) cannot be connected by changing only `DATABASE_URL`.
+1. **Use PostgreSQL storage.** The backend uses `pg` and the PostgreSQL schema
+   in `database/schema.sql`. Configure Render's `DATABASE_URL` with the Aiven
+   PostgreSQL connection URL.
 2. **Before the event**, run `npm run check` from `backend` against the
    production database, then verify `GET /health` from the deployed URL.
 3. **Warm the Render service** by opening `/health` and the frontend shortly
@@ -141,7 +192,7 @@ default is `60`); invalid values fall back to `60`.
    rely on Render's local filesystem for event data.
 6. **If the service restarts**, wait for `/health` to return `200`, reload the
    host page, and have participants reload the room page. The room and answer
-   records are restored from MySQL; an answer submitted during the outage may
+   records are restored from PostgreSQL; an answer submitted during the outage may
    need to be submitted again.
 
 Free Render services may sleep, restart, or exhaust monthly usage, and free

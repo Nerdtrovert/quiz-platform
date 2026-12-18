@@ -1,45 +1,72 @@
-const mysql = require('mysql2/promise');
+const fs = require("node:fs");
+const { Pool } = require("pg");
 require('dotenv').config();
 
-// Build DB config from DATABASE_URL (preferred) or individual DB_* envs
-const dbConfig = {
-  waitForConnections: true,
-  connectionLimit: 10,
-};
+const connectionString = process.env.DATABASE_URL;
+const connectionUrl = connectionString ? new URL(connectionString) : null;
+const host = connectionUrl?.hostname || process.env.DB_HOST || "localhost";
+const sslMode = connectionUrl?.searchParams.get("sslmode")?.toLowerCase();
+const sslEnabled =
+  process.env.DB_SSL === "true" ||
+  (process.env.DB_SSL !== "false" &&
+    (host.includes("aivencloud.com") ||
+      ["require", "verify-ca", "verify-full"].includes(sslMode)));
+const sslCaPath = process.env.DB_SSL_CA;
 
-if (process.env.DATABASE_URL) {
-  try {
-    const url = new URL(process.env.DATABASE_URL);
-    dbConfig.host = url.hostname;
-    dbConfig.port = url.port ? Number(url.port) : 3306;
-    dbConfig.user = decodeURIComponent(url.username);
-    dbConfig.password = decodeURIComponent(url.password);
-    dbConfig.database = url.pathname ? url.pathname.replace(/^\//, '') : undefined;
+const pool = new Pool({
+  ...(connectionString
+    ? { connectionString }
+    : {
+        host,
+        port: Number(process.env.DB_PORT || 5432),
+        user: process.env.DB_USER,
+        password: process.env.DB_PASSWORD,
+        database: process.env.DB_NAME,
+      }),
+  max: 10,
+  ...(sslEnabled
+    ? {
+        ssl: {
+          rejectUnauthorized:
+            Boolean(sslCaPath) || ["verify-ca", "verify-full"].includes(sslMode),
+          ...(sslCaPath ? { ca: fs.readFileSync(sslCaPath, "utf8") } : {}),
+        },
+      }
+    : {}),
+});
 
-    // Support a query param like ?ssl=true or ?ssl-mode=REQUIRED
-    const sslParam = url.searchParams.get('ssl') || url.searchParams.get('sslmode') || url.searchParams.get('ssl-mode');
-    if (sslParam && ['true', 'require', 'required', '1'].includes(sslParam.toLowerCase())) {
-      dbConfig.ssl = { rejectUnauthorized: false };
-    }
-  } catch (e) {
-    console.error('Invalid DATABASE_URL:', e.message);
-    // fall through to env var config below
+function toPostgresPlaceholders(sql) {
+  let index = 0;
+  return sql.replace(/\?/g, () => `$${++index}`);
+}
+
+// Keep the existing controller query contract while using PostgreSQL's pool.
+async function execute(client, sql, params = []) {
+  const result = await client.query(toPostgresPlaceholders(sql), params);
+  if (result.command === "SELECT") return [result.rows];
+
+  const metadata = { affectedRows: result.rowCount || 0 };
+  if (result.command === "INSERT" && result.rows.length) {
+    metadata.insertId = Object.values(result.rows[0])[0];
   }
+  return [metadata];
 }
 
-if (!dbConfig.host) {
-  dbConfig.host = process.env.DB_HOST || 'localhost';
-  dbConfig.port = process.env.DB_PORT ? Number(process.env.DB_PORT) : 3306;
-  dbConfig.user = process.env.DB_USER;
-  dbConfig.password = process.env.DB_PASSWORD;
-  dbConfig.database = process.env.DB_NAME;
-}
+pool.on("error", (error) => {
+  console.error("Unexpected PostgreSQL pool error:", error);
+});
 
-// Enable SSL if DB_SSL is set to true, or if connecting to an Aiven database
-if (process.env.DB_SSL === 'true' || (dbConfig.host && dbConfig.host.includes('aivencloud.com'))) {
-  dbConfig.ssl = { rejectUnauthorized: false };
-}
-
-const pool = mysql.createPool(dbConfig);
-
-module.exports = pool;
+module.exports = {
+  query: (sql, params) => execute(pool, sql, params),
+  getConnection: async () => {
+    const client = await pool.connect();
+    return {
+      query: (sql, params) => execute(client, sql, params),
+      beginTransaction: () => client.query("BEGIN"),
+      commit: () => client.query("COMMIT"),
+      rollback: () => client.query("ROLLBACK"),
+      release: () => client.release(),
+    };
+  },
+  end: () => pool.end(),
+};

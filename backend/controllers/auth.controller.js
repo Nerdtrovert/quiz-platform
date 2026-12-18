@@ -5,8 +5,8 @@ const jwt = require("jsonwebtoken");
 const MASTER_ADMIN = {
   admin_id: 0,
   name: "Master Admin",
-  email: process.env.MASTER_ADMIN_EMAIL || "test@admin.com",
-  password: process.env.MASTER_ADMIN_PASSWORD || "admin123",
+  email: process.env.MASTER_ADMIN_EMAIL,
+  password: process.env.MASTER_ADMIN_PASSWORD,
 };
 
 function signAdminToken(payload) {
@@ -28,7 +28,7 @@ exports.register = async (req, res) => {
   try {
     // Check if email already exists
     const [existing] = await pool.query(
-      "SELECT admin_id FROM Admins WHERE email = ?",
+      "SELECT admin_id FROM Admins WHERE LOWER(email) = LOWER(?)",
       [email],
     );
     if (existing.length > 0)
@@ -39,7 +39,7 @@ exports.register = async (req, res) => {
 
     // Insert admin
     const [result] = await pool.query(
-      "INSERT INTO Admins (name, email, password_hash) VALUES (?, ?, ?)",
+      "INSERT INTO Admins (name, email, password_hash) VALUES (?, ?, ?) RETURNING admin_id",
       [name, email, password_hash],
     );
 
@@ -57,6 +57,9 @@ exports.register = async (req, res) => {
       admin: { admin_id: result.insertId, name, email, is_master: false },
     });
   } catch (err) {
+    if (err.code === "23505") {
+      return res.status(409).json({ message: "Email already registered" });
+    }
     console.error("Register error:", err);
     res.status(500).json({ message: "Server error" });
   }
@@ -71,6 +74,8 @@ exports.login = async (req, res) => {
 
   try {
     if (
+      MASTER_ADMIN.email &&
+      MASTER_ADMIN.password &&
       email === MASTER_ADMIN.email &&
       password === MASTER_ADMIN.password
     ) {
@@ -94,9 +99,10 @@ exports.login = async (req, res) => {
     }
 
     // Find admin by email
-    const [rows] = await pool.query("SELECT * FROM Admins WHERE email = ?", [
-      email,
-    ]);
+    const [rows] = await pool.query(
+      "SELECT * FROM Admins WHERE LOWER(email) = LOWER(?)",
+      [email],
+    );
     if (rows.length === 0)
       return res.status(401).json({ message: "Invalid email or password" });
 

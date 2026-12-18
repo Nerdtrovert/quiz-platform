@@ -135,7 +135,7 @@ exports.getRooms = async (req, res) => {
        LEFT JOIN Participants p ON p.room_id = r.room_id
        LEFT JOIN Scores s ON s.room_id = r.room_id
        WHERE r.admin_id = ?
-       GROUP BY r.room_id
+       GROUP BY r.room_id, q.title, q.genre, q.difficulty, q.num_questions
        ORDER BY COALESCE(r.started_at, r.ended_at) DESC, r.room_id DESC`,
       [admin_id],
     );
@@ -169,13 +169,13 @@ exports.getRoomsReport = async (req, res) => {
         COALESCE(MAX(s.total_points), 0) AS winner_points,
         COALESCE(AVG(s.total_points), 0) AS avg_score,
         COALESCE(MAX(s.total_points), 0) AS top_score,
-        TIMESTAMPDIFF(SECOND, r.started_at, r.ended_at) AS duration_seconds
+        EXTRACT(EPOCH FROM (r.ended_at - r.started_at))::integer AS duration_seconds
        FROM Rooms r
        JOIN Quizzes q ON r.quiz_id = q.quiz_id
        LEFT JOIN Participants p ON p.room_id = r.room_id
        LEFT JOIN Scores s ON s.room_id = r.room_id
        WHERE r.admin_id = ? ${dateFilter}
-       GROUP BY r.room_id
+       GROUP BY r.room_id, q.title
        ORDER BY COALESCE(r.started_at, r.ended_at) DESC`,
       params,
     );
@@ -352,14 +352,14 @@ exports.getSystemRoomsReport = async (req, res) => {
         COALESCE(MAX(s.total_points), 0) AS winner_points,
         COALESCE(AVG(s.total_points), 0) AS avg_score,
         COALESCE(MAX(s.total_points), 0) AS top_score,
-        TIMESTAMPDIFF(SECOND, r.started_at, r.ended_at) AS duration_seconds
+        EXTRACT(EPOCH FROM (r.ended_at - r.started_at))::integer AS duration_seconds
        FROM Rooms r
        JOIN Quizzes q ON r.quiz_id = q.quiz_id
        JOIN Admins a ON r.admin_id = a.admin_id
        LEFT JOIN Participants p ON p.room_id = r.room_id
        LEFT JOIN Scores s ON s.room_id = r.room_id
        ${whereSQL}
-       GROUP BY r.room_id
+       GROUP BY r.room_id, q.title, a.name
        ORDER BY COALESCE(r.started_at, r.ended_at) DESC`,
       params,
     );
@@ -607,7 +607,7 @@ exports.getSystemLiveRooms = async (_req, res) => {
        JOIN Admins a ON r.admin_id = a.admin_id
        LEFT JOIN Participants p ON p.room_id = r.room_id
        WHERE r.status IN ('waiting', 'active', 'paused')
-       GROUP BY r.room_id
+       GROUP BY r.room_id, q.title, q.num_questions, a.name
        ORDER BY r.room_id DESC`,
     );
 
@@ -790,13 +790,16 @@ exports.getStaticQuizById = async (req, res) => {
 
     const [questions] = await pool.query(
       `SELECT qb.*, qq.order_index,
-        JSON_ARRAYAGG(
-          JSON_OBJECT(
+        COALESCE(
+          JSON_AGG(
+            JSON_BUILD_OBJECT(
             'option_id', o.option_id,
             'option_number', o.option_number,
             'option_text', o.option_text,
             'is_correct', o.is_correct
           )
+          ) FILTER (WHERE o.option_id IS NOT NULL),
+          '[]'::json
         ) AS options
        FROM QuizQuestions qq
        JOIN QuestionBank qb ON qq.question_id = qb.question_id
@@ -831,7 +834,7 @@ exports.createStaticQuiz = async (req, res) => {
 
     const [result] = await conn.query(
       `INSERT INTO Quizzes (admin_id, title, genre, difficulty, num_questions, time_per_question, is_static)
-       VALUES (NULL, ?, ?, ?, ?, ?, 1)`,
+       VALUES (NULL, ?, ?, ?, ?, ?, 1) RETURNING quiz_id`,
       [
         title,
         genre || "Mixed",

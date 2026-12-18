@@ -66,7 +66,7 @@ module.exports = function initSocket(io) {
       const [participants] = await pool.query(
         `SELECT participant_id, name, streak, multiplier
          FROM Participants
-         WHERE room_id = ? AND is_active = TRUE`,
+         WHERE room_id = ? AND is_active = 1`,
         [dbRoom.room_id],
       );
       const [responses] = await pool.query(
@@ -143,13 +143,16 @@ module.exports = function initSocket(io) {
     const [questions] = await pool.query(
       `SELECT qb.question_id, qb.question_text, qb.genre,
               qb.difficulty, qb.base_points, qq.order_index,
-              JSON_ARRAYAGG(
-                JSON_OBJECT(
+              COALESCE(
+                JSON_AGG(
+                  JSON_BUILD_OBJECT(
                   'option_id',     o.option_id,
                   'option_number', o.option_number,
                   'option_text',   o.option_text,
                   'is_correct',    o.is_correct
                 )
+                ) FILTER (WHERE o.option_id IS NOT NULL),
+                '[]'::json
               ) AS options
        FROM QuizQuestions qq
        JOIN QuestionBank qb ON qq.question_id = qb.question_id
@@ -272,12 +275,12 @@ module.exports = function initSocket(io) {
            ?, ?
          FROM Responses
          WHERE participant_id = ? AND room_id = ?
-         ON DUPLICATE KEY UPDATE
-           total_points  = VALUES(total_points),
-           correct_count = VALUES(correct_count),
-           wrong_count   = VALUES(wrong_count),
-           highest_streak = VALUES(highest_streak),
-           final_rank    = VALUES(final_rank)`,
+         ON CONFLICT (participant_id) DO UPDATE SET
+           total_points = EXCLUDED.total_points,
+           correct_count = EXCLUDED.correct_count,
+           wrong_count = EXCLUDED.wrong_count,
+           highest_streak = EXCLUDED.highest_streak,
+           final_rank = EXCLUDED.final_rank`,
           [
             p.participant_id,
             room.room_id,
@@ -314,12 +317,12 @@ module.exports = function initSocket(io) {
           try {
             [result] = await pool.query(
               `INSERT INTO Rooms (quiz_id, admin_id, room_code, status, current_question_index)
-             VALUES (?, ?, ?, 'waiting', 0)`,
+             VALUES (?, ?, ?, 'waiting', 0) RETURNING room_id`,
               [quiz_id, admin_id, room_code],
             );
             break; // success
           } catch (err) {
-            if (err.code === "ER_DUP_ENTRY") {
+            if (err.code === "23505") {
               attempts++;
               continue;
             }
@@ -385,7 +388,7 @@ module.exports = function initSocket(io) {
           });
         }
         const [result] = await pool.query(
-          `INSERT INTO Participants (room_id, name) VALUES (?, ?)`,
+          `INSERT INTO Participants (room_id, name) VALUES (?, ?) RETURNING participant_id`,
           [room.room_id, safeName],
         );
 
@@ -742,16 +745,18 @@ module.exports = function initSocket(io) {
           // Execute batch insert for responses
           if (responseInserts.length > 0) {
             await connection.query(
-              `INSERT INTO Responses (participant_id, question_id, room_id, selected_option, is_correct, response_time_ms, points_earned) VALUES ?`,
-              [responseInserts]
+              `INSERT INTO Responses (participant_id, question_id, room_id, selected_option, is_correct, response_time_ms, points_earned) VALUES ${responseInserts
+                .map((row, rowIndex) => `(${row.map((_, columnIndex) => `$${rowIndex * row.length + columnIndex + 1}`).join(", ")})`)
+                .join(", ")}`,
+              responseInserts.flat()
             );
           }
 
           // Update participant records in database
           for (const [participant_id, update] of participantUpdates.entries()) {
             await connection.query(
-              `UPDATE Participants SET score = ?, streak = ?, multiplier = ? WHERE participant_id = ?`,
-              [update.score, update.streak, update.multiplier, participant_id]
+              `UPDATE Participants SET streak = ?, multiplier = ? WHERE participant_id = ?`,
+              [update.streak, update.multiplier, participant_id]
             );
           }
 

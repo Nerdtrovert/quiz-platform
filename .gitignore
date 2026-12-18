@@ -4,3 +4,4 @@ dist/
 .DS_Store
 DATABASE_WORKING.txt
 reports.sql
+aiven_backup*.sql
