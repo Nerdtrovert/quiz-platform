@@ -1,4 +1,5 @@
 const pool = require("./config/db");
+const { createAnswerWriteQueue } = require("./utils/answer-write-queue");
 
 module.exports = function initSocket(io) {
   const rooms = {};
@@ -41,6 +42,157 @@ module.exports = function initSocket(io) {
     return Object.values(room.participants)
       .filter(Boolean)
       .map((p) => ({ participant_id: p.participant_id, name: p.name }));
+  }
+
+  async function persistAnswerBatch(room, room_code, entries) {
+    const participantStates = new Map();
+    const participants = new Map();
+    const processed = [];
+
+    for (const entry of entries) {
+      const { participant, question, questionIndex, selected_option } = entry;
+      const participantId = participant.participant_id;
+      const state = participantStates.get(participantId) || {
+        score: participant.score,
+        streak: participant.streak,
+        multiplier: participant.multiplier,
+      };
+      participants.set(participantId, participant);
+      const correctOption = normalizeOptions(question.options).find(
+        (option) => option.is_correct,
+      )?.option_number;
+      const is_correct =
+        Number.parseInt(selected_option, 10) === Number.parseInt(correctOption, 10);
+
+      if (is_correct) {
+        state.streak += 1;
+        if (state.streak >= 4) state.multiplier = 2;
+        else if (state.streak === 3) state.multiplier = 1.5;
+        else if (state.streak === 2) state.multiplier = 1.25;
+        else state.multiplier = 1;
+      } else {
+        state.streak = 0;
+        state.multiplier = 1;
+      }
+
+      const timeLimit = room.timePerQuestion * 1000;
+      const speedBonus = is_correct
+        ? Math.round(
+            ((timeLimit - Math.min(entry.response_time_ms, timeLimit)) /
+              timeLimit) *
+              200,
+          )
+        : 0;
+      const points = is_correct
+        ? Math.round((question.base_points + speedBonus) * state.multiplier)
+        : 0;
+      state.score += points;
+      participantStates.set(participantId, state);
+      processed.push({
+        ...entry,
+        participantId,
+        is_correct,
+        points,
+        correctOption,
+        state: { ...state },
+      });
+    }
+
+    const responseRows = processed.map((entry) => [
+      entry.participantId,
+      entry.question.question_id,
+      room.room_id,
+      entry.selected_option,
+      entry.is_correct ? 1 : 0,
+      entry.response_time_ms,
+      entry.points,
+    ]);
+    const responseValues = responseRows.flat();
+    const responseTuples = responseRows.map((row, rowIndex) => {
+      const placeholders = row.map(
+        (_, columnIndex) => `$${rowIndex * row.length + columnIndex + 1}`,
+      );
+      return `(${placeholders.join(", ")})`;
+    });
+    const participantUpdates = [...participantStates.entries()];
+    const updateValues = participantUpdates.flatMap(([participantId, state]) => [
+      participantId,
+      state.streak,
+      state.multiplier,
+    ]);
+    const updateTuples = participantUpdates.map((_, rowIndex) => {
+      const firstPlaceholder = rowIndex * 3 + 1;
+      return `($${firstPlaceholder}::integer, $${firstPlaceholder + 1}::integer, $${firstPlaceholder + 2}::numeric)`;
+    });
+
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      await connection.query(
+        `INSERT INTO Responses (participant_id, question_id, room_id, selected_option, is_correct, response_time_ms, points_earned)
+         VALUES ${responseTuples.join(", ")}`,
+        responseValues,
+      );
+      await connection.query(
+        `UPDATE Participants AS participant
+         SET streak = updates.streak, multiplier = updates.multiplier
+         FROM (VALUES ${updateTuples.join(", ")}) AS updates(participant_id, streak, multiplier)
+         WHERE participant.participant_id = updates.participant_id`,
+        updateValues,
+      );
+      await connection.commit();
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
+
+    for (const [participantId, state] of participantStates) {
+      const participant = participants.get(participantId);
+      participant.score = state.score;
+      participant.streak = state.streak;
+      participant.multiplier = state.multiplier;
+    }
+
+    const affectedQuestions = new Set();
+    for (const entry of processed) {
+      if (!room.answers[entry.questionIndex]) {
+        room.answers[entry.questionIndex] = {};
+      }
+      room.answers[entry.questionIndex][entry.participantId] = {
+        selected_option: entry.selected_option,
+        is_correct: entry.is_correct,
+        points: entry.points,
+        response_time_ms: entry.response_time_ms,
+      };
+      delete room.pendingAnswers[entry.questionIndex][entry.participantId];
+      affectedQuestions.add(entry.questionIndex);
+      entry.socket.emit("answer-result", {
+        is_correct: entry.is_correct,
+        points: entry.points,
+        correct_option: entry.correctOption,
+        streak: entry.state.streak,
+        multiplier: entry.state.multiplier,
+        total_score: entry.state.score,
+      });
+    }
+
+    for (const questionIndex of affectedQuestions) {
+      const answers = Object.values(room.answers[questionIndex] || {});
+      io.to(room_code).emit("answer-stats", {
+        answered: answers.length,
+        total: getParticipantList(room).length,
+        correct: answers.filter((answer) => answer.is_correct).length,
+      });
+    }
+  }
+
+  function initializeAnswerQueue(room, room_code) {
+    room.pendingAnswers = {};
+    room.answerWriteQueue = createAnswerWriteQueue({
+      flush: (entries) => persistAnswerBatch(room, room_code, entries),
+    });
   }
 
   function emitParticipantSnapshot(room_code) {
@@ -122,6 +274,7 @@ module.exports = function initSocket(io) {
         autoTerminateTimer: null,
         adminSocketId: null,
       };
+      initializeAnswerQueue(rooms[dbRoom.room_code], dbRoom.room_code);
 
       if (dbRoom.status === "active" && questions[dbRoom.current_question_index]) {
         rooms[dbRoom.room_code].questionTimer = setTimeout(
@@ -251,6 +404,18 @@ module.exports = function initSocket(io) {
     if (!room || room.status === "ended" || room.ending) return;
     room.ending = true;
 
+    try {
+      await room.answerWriteQueue.flush();
+    } catch (err) {
+      console.error("Final answer batch failed:", err.message);
+      room.ending = false;
+      room.questionTimer = setTimeout(
+        () => endQuiz(room_code),
+        1000,
+      );
+      return;
+    }
+
     if (room.questionTimer) clearTimeout(room.questionTimer);
     if (room.autoTerminateTimer) clearTimeout(room.autoTerminateTimer);
     room.status = "ended";
@@ -351,6 +516,7 @@ module.exports = function initSocket(io) {
           autoTerminateTimer: null,
           adminSocketId: socket.id,
         };
+        initializeAnswerQueue(rooms[room_code], room_code);
 
         // Auto-terminate after 20 minutes no matter what
         rooms[room_code].autoTerminateTimer = setTimeout(
@@ -508,318 +674,58 @@ module.exports = function initSocket(io) {
       async ({ room_code, question_id, selected_option, response_time_ms }) => {
         await restorePromise;
         const room = rooms[room_code];
-        if (!room || room.status !== "active") return;
+        if (!room || room.status !== "active" || room.ending) {
+          return socket.emit("answer-error", {
+            message: "This quiz is not accepting answers right now.",
+          });
+        }
 
         const participant = room.participants[socket.id] ||
           Object.values(room.participants).find(
             (entry) => entry.participant_id === socket.participant_id,
           );
-        if (!participant) return;
+        if (!participant) {
+          return socket.emit("answer-error", {
+            message: "Could not identify your player session. Rejoin the room and try again.",
+          });
+        }
 
         const idx = room.currentIndex;
+        const question = room.questions[idx];
+        if (!question || Number(question.question_id) !== Number(question_id)) {
+          return socket.emit("answer-error", {
+            message: "That question is no longer active. Please answer the current question.",
+          });
+        }
+
         if (!room.answers[idx]) room.answers[idx] = {};
-        if (room.answers[idx][participant.participant_id]) return; // already answered
-
-        const q = room.questions[idx];
-        const correctOption = normalizeOptions(q.options).find(
-          (o) => o.is_correct,
-        )?.option_number;
-        const is_correct =
-          parseInt(selected_option, 10) === parseInt(correctOption, 10);
-
-        // Streak & multiplier
-        if (is_correct) {
-          participant.streak += 1;
-          if (participant.streak >= 4) participant.multiplier = 2;
-          else if (participant.streak === 3) participant.multiplier = 1.5;
-          else if (participant.streak === 2) participant.multiplier = 1.25;
-          else participant.multiplier = 1;
-        } else {
-          participant.streak = 0;
-          participant.multiplier = 1;
+        if (!room.pendingAnswers[idx]) room.pendingAnswers[idx] = {};
+        if (
+          room.answers[idx][participant.participant_id] ||
+          room.pendingAnswers[idx][participant.participant_id]
+        ) {
+          return;
         }
 
-        // Points
-        const timeLimit = room.timePerQuestion * 1000;
-        const speedBonus = is_correct
-          ? Math.round(
-              ((timeLimit - Math.min(response_time_ms, timeLimit)) /
-                timeLimit) *
-                200,
-            )
-          : 0;
-        const points = is_correct
-          ? Math.round((q.base_points + speedBonus) * participant.multiplier)
-          : 0;
-
-        participant.score += points;
-        room.answers[idx][participant.participant_id] = {
-          selected_option,
-          is_correct,
-          points,
-          response_time_ms,
-        };
+        room.pendingAnswers[idx][participant.participant_id] = true;
 
         try {
-          await pool.query(
-            `INSERT INTO Responses (participant_id, question_id, room_id, selected_option, is_correct, response_time_ms, points_earned)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [
-              participant.participant_id,
-              question_id,
-              room.room_id,
-              selected_option,
-              is_correct ? 1 : 0,
-              response_time_ms,
-              points,
-            ],
-          );
-          await pool.query(
-            `UPDATE Participants SET streak = ?, multiplier = ? WHERE participant_id = ?`,
-            [
-              participant.streak,
-              participant.multiplier,
-              participant.participant_id,
-            ],
-          );
+          await room.answerWriteQueue.enqueue({
+            socket,
+            participant,
+            question,
+            questionIndex: idx,
+            selected_option: Number(selected_option),
+            response_time_ms: Number(response_time_ms) || 0,
+          });
         } catch (err) {
-          console.error("submit-answer error:", err.message);
+          delete room.pendingAnswers[idx][participant.participant_id];
+          console.error("submit-answer persistence error:", err.message);
+          socket.emit("answer-error", {
+            message: "Your answer could not be saved. Please try submitting it again.",
+          });
         }
-
-        socket.emit("answer-result", {
-          is_correct,
-          points,
-          correct_option: correctOption,
-          streak: participant.streak,
-          multiplier: participant.multiplier,
-          total_score: participant.score,
-        });
-
-        const answered = Object.keys(room.answers[idx]).length;
-        const total = getParticipantList(room).length;
-        const correct = Object.values(room.answers[idx]).filter(
-          (a) => a.is_correct,
-        ).length;
-        io.to(room_code).emit("answer-stats", { answered, total, correct });
       },
-    );
-
-    // ── STUDENT: Submit answer batch ──────────────────────────────
-    socket.on(
-      "submit-answer-batch",
-      async ({ room_code, answers }) => {
-        await restorePromise;
-        const room = rooms[room_code];
-        if (!room || room.status !== "active") return;
-
-        // Validate we have answers to process
-        if (!answers || !Array.isArray(answers) || answers.length === 0) return;
-
-        // Process all answers in a single database transaction for efficiency
-        const connection = await pool.getConnection();
-        try {
-          await connection.beginTransaction();
-
-          // Prepare batch data
-          const answerResults = [];
-          const participantUpdates = new Map(); // participant_id => {score, streak, multiplier}
-          const responseInserts = [];
-
-          // First pass: validate and prepare all answers
-          for (const answer of answers) {
-            const { question_id, selected_option, response_time_ms, participant_id } = answer;
-
-            // Find participant in room
-            const participantEntry = Object.values(room.participants).find(
-              (entry) => entry.participant_id === participant_id
-            );
-
-            if (!participantEntry) {
-              // Skip invalid participant
-              answerResults.push({
-                success: false,
-                error: "Participant not found in room",
-                answer_id: `${question_id}-${participant_id}`
-              });
-              continue;
-            }
-
-            // Check if already answered this question (prevent duplicates)
-            if (room.answers[question_id] && room.answers[question_id][participant_id]) {
-              answerResults.push({
-                success: false,
-                error: "Already answered this question",
-                answer_id: `${question_id}-${participant_id}`
-              });
-              continue;
-            }
-
-            // Get question data
-            const question = room.questions.find(q => q.question_id === question_id);
-            if (!question) {
-              answerResults.push({
-                success: false,
-                error: "Question not found",
-                answer_id: `${question_id}-${participant_id}`
-              });
-              continue;
-            }
-
-            // Determine correctness
-            const correctOption = normalizeOptions(question.options).find(
-              (o) => o.is_correct,
-            )?.option_number;
-            const is_correct =
-              parseInt(selected_option, 10) === parseInt(correctOption, 10);
-
-            // Calculate points and update participant state
-            const timeLimit = room.timePerQuestion * 1000;
-            const speedBonus = is_correct
-              ? Math.round(
-                  ((timeLimit - Math.min(response_time_ms, timeLimit)) /
-                    timeLimit) *
-                  200,
-                )
-              : 0;
-            const points = is_correct
-              ? Math.round((question.base_points + speedBonus) * participantEntry.multiplier)
-              : 0;
-
-            // Update participant state (in memory)
-            let newStreak = participantEntry.streak;
-            let newMultiplier = participantEntry.multiplier;
-
-            if (is_correct) {
-              newStreak += 1;
-              if (newStreak >= 4) newMultiplier = 2;
-              else if (newStreak === 3) newMultiplier = 1.5;
-              else if (newStreak === 2) newMultiplier = 1.25;
-              else newMultiplier = 1;
-            } else {
-              newStreak = 0;
-              newMultiplier = 1;
-            }
-
-            const newScore = participantEntry.score + points;
-
-            // Store update for later
-            participantUpdates.set(participant_id, {
-              score: newScore,
-              streak: newStreak,
-              multiplier: newMultiplier
-            });
-
-            // Prepare response insert
-            responseInserts.push([
-              participant_id,
-              question_id,
-              room.room_id,
-              selected_option,
-              is_correct ? 1 : 0,
-              response_time_ms,
-              points
-            ]);
-
-            // Store answer in room state
-            if (!room.answers[question_id]) room.answers[question_id] = {};
-            room.answers[question_id][participant_id] = {
-              selected_option,
-              is_correct,
-              points,
-              response_time_ms,
-            };
-
-            // Prepare success result
-            answerResults.push({
-              success: true,
-              is_correct,
-              points,
-              correct_option: correctOption,
-              streak: newStreak,
-              multiplier: newMultiplier,
-              total_score: newScore,
-              answer_id: `${question_id}-${participant_id}`
-            });
-          }
-
-          // Execute batch insert for responses
-          if (responseInserts.length > 0) {
-            await connection.query(
-              `INSERT INTO Responses (participant_id, question_id, room_id, selected_option, is_correct, response_time_ms, points_earned) VALUES ${responseInserts
-                .map((row, rowIndex) => `(${row.map((_, columnIndex) => `$${rowIndex * row.length + columnIndex + 1}`).join(", ")})`)
-                .join(", ")}`,
-              responseInserts.flat()
-            );
-          }
-
-          // Update participant records in database
-          for (const [participant_id, update] of participantUpdates.entries()) {
-            await connection.query(
-              `UPDATE Participants SET streak = ?, multiplier = ? WHERE participant_id = ?`,
-              [update.streak, update.multiplier, participant_id]
-            );
-          }
-
-          await connection.commit();
-
-          // Emit individual answer results
-          for (const result of answerResults) {
-            if (result.success) {
-              // Find the socket for this participant to emit to them specifically
-              const participantSocketId = Object.keys(room.participants).find(
-                sid => room.participants[sid]?.participant_id === result.answer_id.split('-')[1]
-              );
-
-              if (participantSocketId) {
-                // Emit to specific participant
-                io.to(participantSocketId).emit("answer-result", {
-                  is_correct: result.is_correct,
-                  points: result.points,
-                  correct_option: result.correct_option,
-                  streak: result.streak,
-                  multiplier: result.multiplier,
-                  total_score: result.total_score
-                });
-              }
-            } else {
-              // Emit error for failed answers - find the participant socket
-              const participantSocketId = Object.keys(room.participants).find(
-                sid => room.participants[sid]?.participant_id === result.answer_id.split('-')[1]
-              );
-
-              if (participantSocketId) {
-                // Emit error to specific participant
-                io.to(participantSocketId).emit("answer-error", {
-                  error: result.error,
-                  answer_id: result.answer_id
-                });
-              }
-            }
-          }
-
-          // Update answer stats for the room
-          const totalAnswers = answers.length;
-          const successfulAnswers = answerResults.filter(r => r.success).length;
-          const correctAnswers = answerResults.filter(r => r.success && r.is_correct).length;
-
-          io.to(room_code).emit("answer-stats-batch", {
-            processed: successfulAnswers,
-            total: totalAnswers,
-            correct: correctAnswers
-          });
-
-        } catch (err) {
-          await connection.rollback();
-          console.error("submit-answer-batch error:", err.message);
-          // Emit batch error to all participants in room
-          io.to(room_code).emit("answer-batch-error", {
-            error: "Failed to process answer batch",
-            details: err.message
-          });
-        } finally {
-          connection.release();
-        }
-      }
     );
 
     // ── ADMIN: Next question ────────────────────────────────

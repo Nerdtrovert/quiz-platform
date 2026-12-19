@@ -4,7 +4,6 @@ import { io } from "socket.io-client";
 import useViewport from "../../hooks/useViewport";
 import { SOCKET_URL } from "../../utils/runtime";
 import { getItemWithExpiry, setItemWithExpiry, removeItem, clearQuizStorage, getStorageUsage } from "../../utils/storage";
-import { getAnswerBatcher, destroyAnswerBatcher } from "../../utils/batching";
 import api from "../../utils/api";
 import { DoodleAtom, DoodleMonitor, DoodleGlobe, DoodleBook, DoodleController, DoodlePalette } from "../../components/ThemeDoodles";
 import RichQuestionText from "../../components/RichQuestionText";
@@ -32,6 +31,7 @@ export default function QuizRoom() {
   const [selectedOption, setSelectedOption] = useState(null);
   const [submitted, setSubmitted] = useState(false);
   const [correctOption, setCorrectOption] = useState(null);
+  const [answerError, setAnswerError] = useState("");
   const [timeLeft, setTimeLeft] = useState(0);
   const [score, setScore] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -52,16 +52,6 @@ export default function QuizRoom() {
         setStatus("waiting");
       } else {
         socket.emit("join-room", { room_code: roomCode, name: playerName });
-      }
-      // Process any pending answer batches from previous connection
-      const quizId = sessionStorage.getItem("quiz_id");
-      if (quizId && participantId && socketRef.current) {
-        const batcher = getAnswerBatcher(
-          quizId,
-          Number(participantId),
-          socketRef.current
-        );
-        batcher.processPendingRetries();
       }
     });
 
@@ -91,12 +81,18 @@ export default function QuizRoom() {
       setCurrentQuestion(question);
       setSelectedOption(null);
       setSubmitted(false);
+      setAnswerError("");
       setCorrectOption(null);
       setTimeLeft(question.time_per_question || 0);
     });
 
     socket.on("answer-result", ({ total_score }) => {
       setScore(total_score || 0);
+    });
+
+    socket.on("answer-error", ({ message }) => {
+      setAnswerError(message || "Your answer could not be saved. Please try again.");
+      setSubmitted(false);
     });
 
     socket.on("question-end", ({ correct_option }) => {
@@ -150,8 +146,6 @@ export default function QuizRoom() {
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
       socket.disconnect();
-      // Clean up answer batcher on unmount
-      destroyAnswerBatcher();
     };
   }, [roomCode, playerName]);
 
@@ -235,35 +229,13 @@ export default function QuizRoom() {
     if (!currentQuestion || selectedOption == null || submitted) return;
     const totalTime = currentQuestion.time_per_question || 0;
     const response_time_ms = Math.max(totalTime - timeLeft, 0) * 1000;
-
-    // Get quiz and participant IDs for batching
-    const quizId = sessionStorage.getItem("quiz_id");
-    const participantId = sessionStorage.getItem("participant_id");
-
-    if (quizId && participantId && socketRef.current) {
-      // Get or create answer batcher for this session
-      const batcher = getAnswerBatcher(
-        quizId,
-        Number(participantId),
-        socketRef.current
-      );
-
-      // Add answer to batch instead of sending immediately
-      batcher.addAnswer({
-        question_id: currentQuestion.question_id,
-        selected_option: selectedOption,
-        response_time_ms
-      });
-    } else {
-      // Fallback to original behavior if batching setup fails
-      socketRef.current?.emit("submit-answer", {
-        room_code: roomCode,
-        question_id: currentQuestion.question_id,
-        selected_option: selectedOption,
-        response_time_ms,
-      });
-    }
-
+    setAnswerError("");
+    socketRef.current?.emit("submit-answer", {
+      room_code: roomCode,
+      question_id: currentQuestion.question_id,
+      selected_option: selectedOption,
+      response_time_ms,
+    });
     setSubmitted(true);
   };
 
@@ -559,6 +531,11 @@ export default function QuizRoom() {
                 <div style={s.submittedBadge}>
                   ✓ Answer submitted — waiting for next question
                 </div>
+              )}
+              {answerError && (
+                <p role="alert" style={{ color: "#ef4444", marginTop: "0.75rem" }}>
+                  {answerError}
+                </p>
               )}
             </>
           )}

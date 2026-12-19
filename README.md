@@ -148,7 +148,9 @@ PEM contents.
 The backend health check is `GET /health`.
 
 Live rooms are designed for one backend instance and up to 60 participants;
-this is not a horizontally scaled or zero-downtime setup.
+this is not a horizontally scaled or zero-downtime setup. Near-simultaneous
+answers are coalesced briefly and persisted together in a PostgreSQL transaction
+to reduce write round trips.
 
 ### Frontend
 
