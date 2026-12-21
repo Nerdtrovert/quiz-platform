@@ -1,4 +1,8 @@
--- WARNING: This resets all application data. Use only for a fresh/demo database.
+-- Public preset quiz seed. Resets application data; use only when intended.
+-- The runtime master-admin login is configured separately via backend environment variables.
+
+BEGIN;
+
 TRUNCATE TABLE Scores, Responses, Participants, Rooms, StaticAttempts,
   QuizQuestions, Quizzes, Options, QuestionBank, Admins
 RESTART IDENTITY CASCADE;
@@ -1113,3 +1117,5 @@ SELECT setval(pg_get_serial_sequence('rooms', 'room_id'), GREATEST(COALESCE(MAX(
 SELECT setval(pg_get_serial_sequence('participants', 'participant_id'), GREATEST(COALESCE(MAX(participant_id), 1), 1), COUNT(*) > 0) FROM Participants;
 SELECT setval(pg_get_serial_sequence('responses', 'response_id'), GREATEST(COALESCE(MAX(response_id), 1), 1), COUNT(*) > 0) FROM Responses;
 SELECT setval(pg_get_serial_sequence('scores', 'score_id'), GREATEST(COALESCE(MAX(score_id), 1), 1), COUNT(*) > 0) FROM Scores;
+
+COMMIT;

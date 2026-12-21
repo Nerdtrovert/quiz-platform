@@ -77,13 +77,24 @@ database**:
 
 ```bash
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f database/schema.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f database/master-seed.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f database/seed.sql
 ```
 
-`master-seed.sql` runs both `seed.sql` (the preset quiz packs) and `seed2.sql`
-(the selected admin and quiz content from the backup). Participant, response,
-room, score, and attempt history is not included. **The seed resets application
-tables; do not run it on a database with data you want to keep.**
+`seed.sql` contains only the public preset quiz packs. It resets application
+tables and excludes participant, response, room, score, and attempt history.
+**Do not run it on a database with data you want to keep.**
+
+Imported admin accounts and their custom question/quiz content are kept
+separately in the local, gitignored `database/secret_seed.sql`. If you have this
+private file and want that imported content, run it after the public seed:
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f database/secret_seed.sql
+```
+
+The private seed contains admin emails and password hashes. Keep it out of Git
+and only store/share it through a secure channel. It does not contain
+participant or attempt history.
 
 ### 4. Start the app
 
@@ -174,5 +185,5 @@ the backend API URL, including `/api` (for example,
 ```text
 backend/       Express API, authentication, quiz logic, Socket.IO
 frontend/      React application and admin/player pages
-database/      PostgreSQL schema and seed files
+database/      PostgreSQL schema and consolidated seed
 ```

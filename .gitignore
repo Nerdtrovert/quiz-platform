@@ -5,3 +5,4 @@ dist/
 DATABASE_WORKING.txt
 reports.sql
 aiven_backup*.sql
+/database/secret_seed.sql
